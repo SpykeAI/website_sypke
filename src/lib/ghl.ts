@@ -85,14 +85,55 @@ export async function tagGhlContact(params: {
   }
 
   try {
-    // 1. Upsert or Find Contact by Phone in GHL v2 API
+    // 1. First, look up all contacts matching this phone number (handles duplicate contacts in GHL)
+    const lookupRes = await fetch(
+      `https://services.leadconnectorhq.com/contacts/lookup?locationId=${locationId}&phone=${encodeURIComponent(params.phone)}`,
+      {
+        headers: {
+          Authorization: `Bearer ${ghlApiKey}`,
+          Version: "v3",
+          Accept: "application/json",
+        },
+      }
+    );
+
+    const lookupData = await lookupRes.json();
+    const contacts: any[] = lookupData?.contacts || [];
+
+    const oppositeTag = params.tag === "positive_reply" ? "negative_reply" : "positive_reply";
+
+    if (contacts.length > 0) {
+      // Update every duplicate contact record found
+      for (const c of contacts) {
+        const currentTags: string[] = Array.isArray(c.tags) ? c.tags : [];
+        const updatedTags = currentTags.filter((t) => t !== oppositeTag);
+        if (!updatedTags.includes(params.tag)) {
+          updatedTags.push(params.tag);
+        }
+
+        await fetch(`https://services.leadconnectorhq.com/contacts/${c.id}`, {
+          method: "PUT",
+          headers: {
+            Authorization: `Bearer ${ghlApiKey}`,
+            Version: "2021-07-28",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ tags: updatedTags }),
+        });
+      }
+
+      console.log(`[GHL Auto-Tag] Updated ${contacts.length} contact(s) for ${params.phone} with tag "${params.tag}"`);
+      return { success: true, contactId: contacts[0]?.id };
+    }
+
+    // 2. Fallback: Upsert Contact if not found
     const upsertRes = await fetch("https://services.leadconnectorhq.com/contacts/upsert", {
       method: "POST",
       headers: {
-        "Authorization": `Bearer ${ghlApiKey}`,
-        "Version": "2021-07-28",
+        Authorization: `Bearer ${ghlApiKey}`,
+        Version: "2021-07-28",
         "Content-Type": "application/json",
-        "Accept": "application/json",
+        Accept: "application/json",
       },
       body: JSON.stringify({
         locationId,
@@ -108,7 +149,7 @@ export async function tagGhlContact(params: {
       return { success: false, error: data.message || "Failed to tag GHL contact" };
     }
 
-    console.log(`[GHL Auto-Tag] Successfully added tag "${params.tag}" to contact ${params.phone}`);
+    console.log(`[GHL Auto-Tag] Upserted tag "${params.tag}" for contact ${params.phone}`);
     return { success: true, contactId: data?.contact?.id };
   } catch (err: any) {
     console.error("GHL Auto-Tagging exception:", err);
