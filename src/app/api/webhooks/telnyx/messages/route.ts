@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { supabase } from "@/lib/supabase";
 import { normalizeToE164 } from "@/lib/telnyx";
+import { handleGhlAutoTagging } from "@/lib/ghl";
 
 export async function POST(req: Request) {
   try {
@@ -135,6 +136,16 @@ export async function POST(req: Request) {
           status: "delivered",
           received_at: receivedAt,
         });
+      }
+
+      // 5. Automatic AI Intent Classification & GHL Contact Auto-Tagging
+      try {
+        await handleGhlAutoTagging({
+          phone: fromNumber,
+          messageText,
+        });
+      } catch (tagErr) {
+        console.error("GHL Auto-Tagging failed:", tagErr);
       }
 
       // Mark webhook event processed

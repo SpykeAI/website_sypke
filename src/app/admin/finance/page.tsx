@@ -87,6 +87,7 @@ export default function AdminFinancePage() {
   // Daily Usage & CDR Breakdown
   const [usageData, setUsageData] = useState<TelnyxUsageState | null>(null);
   const [loadingUsage, setLoadingUsage] = useState(false);
+  const [usageError, setUsageError] = useState<string | null>(null);
   const [activeUsageTab, setActiveUsageTab] = useState<"daily" | "recent">("daily");
 
   const fetchLiveBalances = async () => {
@@ -107,14 +108,18 @@ export default function AdminFinancePage() {
 
   const fetchTelnyxUsage = async () => {
     setLoadingUsage(true);
+    setUsageError(null);
     try {
       const res = await fetch("/api/admin/finance/telnyx-usage");
       const data = await res.json();
       if (data.ok) {
         setUsageData(data);
+      } else {
+        setUsageError(data.error || "Failed to load usage");
       }
-    } catch (e) {
+    } catch (e: any) {
       console.error("Failed to fetch Telnyx usage", e);
+      setUsageError(e.message || "Network error");
     } finally {
       setLoadingUsage(false);
     }
@@ -713,8 +718,12 @@ export default function AdminFinancePage() {
                       </tr>
                     ) : !usageData?.dailyBreakdown?.length ? (
                       <tr>
-                        <td colSpan={7} className="py-8 text-center text-slate-400">
-                          No telephony activity found.
+                        <td colSpan={7} className="py-8 text-center text-slate-500">
+                          {usageError ? (
+                            <span className="text-rose-500 font-semibold">{usageError}</span>
+                          ) : (
+                            "No telephony activity found."
+                          )}
                         </td>
                       </tr>
                     ) : (
