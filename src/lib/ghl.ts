@@ -103,26 +103,34 @@ export async function tagGhlContact(params: {
     const oppositeTag = params.tag === "positive_reply" ? "negative_reply" : "positive_reply";
 
     if (contacts.length > 0) {
-      // Update every duplicate contact record found
+      // Update every duplicate contact record found using dedicated Tags endpoints
       for (const c of contacts) {
         const currentTags: string[] = Array.isArray(c.tags) ? c.tags : [];
-        const updatedTags = currentTags.filter((t) => t !== oppositeTag);
-        if (!updatedTags.includes(params.tag)) {
-          updatedTags.push(params.tag);
+
+        if (currentTags.includes(oppositeTag)) {
+          await fetch(`https://services.leadconnectorhq.com/contacts/${c.id}/tags`, {
+            method: "DELETE",
+            headers: {
+              Authorization: `Bearer ${ghlApiKey}`,
+              Version: "2021-07-28",
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({ tags: [oppositeTag] }),
+          });
         }
 
-        await fetch(`https://services.leadconnectorhq.com/contacts/${c.id}`, {
-          method: "PUT",
+        await fetch(`https://services.leadconnectorhq.com/contacts/${c.id}/tags`, {
+          method: "POST",
           headers: {
             Authorization: `Bearer ${ghlApiKey}`,
             Version: "2021-07-28",
             "Content-Type": "application/json",
           },
-          body: JSON.stringify({ tags: updatedTags }),
+          body: JSON.stringify({ tags: [params.tag] }),
         });
       }
 
-      console.log(`[GHL Auto-Tag] Updated ${contacts.length} contact(s) for ${params.phone} with tag "${params.tag}"`);
+      console.log(`[GHL Auto-Tag] Added tag "${params.tag}" to ${contacts.length} contact(s) for ${params.phone}`);
       return { success: true, contactId: contacts[0]?.id };
     }
 
