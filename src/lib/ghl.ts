@@ -13,7 +13,7 @@ export async function classifyReplyIntent(text: string): Promise<ReplyIntent> {
   const clean = text.trim().toLowerCase();
 
   // 1. High-confidence Negative / Opt-Out keywords
-  const negativeRegex = /\b(stop|unsubscribe|cancel|quit|end|remove|not interested|dont call|do not call|wrong number|never|no|nope)\b/i;
+  const negativeRegex = /\b(stop|unsubscribe|cancel|quit|end|remove|not interested|dont call|don't call|do not call|do not disturb|don't disturb|dont disturb|dnd|do not text|don't text|dont text|leave me alone|wrong number|never|no|nope)\b/i;
   if (negativeRegex.test(clean)) {
     return "negative";
   }
