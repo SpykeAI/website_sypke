@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { supabase } from "@/lib/supabase";
 import { normalizeToE164 } from "@/lib/telnyx";
-import { handleGhlAutoTagging } from "@/lib/ghl";
+import { handleGhlAutoTagging, sendInboundSmsToGhlConversation } from "@/lib/ghl";
+import { mapTelnyxOutboundStatus, upsertTelnyxOutboundToInbox } from "@/lib/telnyxInboxSync";
 
 export async function POST(req: Request) {
   try {
@@ -47,6 +48,9 @@ export async function POST(req: Request) {
       const messageText = payload?.text || "";
       const providerMsgId = payload?.id;
       const receivedAt = payload?.received_at || new Date().toISOString();
+      const attachments: string[] = Array.isArray(payload?.media)
+        ? payload.media.map((m: any) => m?.url).filter(Boolean)
+        : [];
 
       if (!fromNumber) {
         return NextResponse.json({ received: true, note: "No sender number found" });
@@ -138,58 +142,60 @@ export async function POST(req: Request) {
         });
       }
 
-      // 5. Automatic AI Intent Classification & GHL Contact Auto-Tagging
-      try {
-        await handleGhlAutoTagging({
+      // 5. Push Inbound SMS to GHL Conversations + Auto-Tag Intent in parallel
+      const [ghlConvResult, ghlTagResult] = await Promise.allSettled([
+        sendInboundSmsToGhlConversation({
+          phone: fromNumber,
+          toNumber,
+          messageText,
+          receivedAt,
+          attachments,
+        }),
+        handleGhlAutoTagging({
           phone: fromNumber,
           messageText,
-        });
-      } catch (tagErr) {
-        console.error("GHL Auto-Tagging failed:", tagErr);
+        }),
+      ]);
+
+      let errorSummary: string | null = null;
+      if (ghlConvResult.status === "rejected") {
+        errorSummary = `GHL Conv error: ${ghlConvResult.reason?.message || ghlConvResult.reason}`;
+      } else if (!ghlConvResult.value.success) {
+        errorSummary = `GHL Conv (${ghlConvResult.value.statusCode || "err"}): ${ghlConvResult.value.error}`;
+      }
+      if (ghlTagResult.status === "rejected") {
+        console.error("GHL Auto-Tagging failed:", ghlTagResult.reason);
       }
 
       // Mark webhook event processed
       await supabase
         .from("webhook_events")
-        .update({ status: "processed", processed_at: new Date().toISOString() })
+        .update({
+          status: "processed",
+          processed_at: new Date().toISOString(),
+          ...(errorSummary ? { error_summary: errorSummary } : {}),
+        })
         .eq("provider_event_id", eventId);
     } else if (payload) {
-      // Handle Outbound Delivery Status events (message.sent, message.delivered, message.finalized, message.failed)
+      // Handle Outbound Delivery / Status events (message.sent, message.delivered, message.finalized, message.failed)
+      // Also reflects outbound SMS triggered externally (GHL / Pabbly / Telnyx API) in Admin Portal Inbox
       const providerMsgId = payload?.id;
       if (providerMsgId) {
-        let newStatus = "sent";
         const recipientStatus = payload?.to?.[0]?.status;
+        const newStatus = mapTelnyxOutboundStatus(eventType, recipientStatus);
+        const errorCode =
+          payload?.errors?.[0]?.detail || payload?.errors?.[0]?.title || payload?.errors?.[0]?.code || null;
 
-        if (eventType === "message.delivered" || recipientStatus === "delivered") {
-          newStatus = "delivered";
-        } else if (
-          eventType === "message.failed" ||
-          eventType === "message.undelivered" ||
-          recipientStatus === "delivery_failed" ||
-          recipientStatus === "sending_failed"
-        ) {
-          newStatus = "failed";
-        } else if (eventType === "message.sent" || recipientStatus === "sent") {
-          newStatus = "sent";
-        }
-
-        const errorCode = payload?.errors?.[0]?.detail || payload?.errors?.[0]?.title || payload?.errors?.[0]?.code || null;
-
-        const { data: currentMsg } = await supabase
-          .from("messages")
-          .select("id, status")
-          .eq("provider_message_id", providerMsgId)
-          .maybeSingle();
-
-        if (currentMsg) {
-          await supabase
-            .from("messages")
-            .update({
-              status: newStatus,
-              error_code: errorCode,
-            })
-            .eq("id", currentMsg.id);
-        }
+        await upsertTelnyxOutboundToInbox({
+          providerMessageId: providerMsgId,
+          fromNumber: payload?.from?.phone_number || "",
+          toNumber: payload?.to?.[0]?.phone_number || "",
+          text: payload?.text || "",
+          status: newStatus,
+          sentAt: payload?.sent_at || payload?.completed_at || event?.occurred_at || null,
+          errorCode,
+          sentByLabel: "Telnyx Outbound",
+        });
       }
 
       await supabase

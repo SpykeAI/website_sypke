@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { supabase } from "@/lib/supabase";
+import { mapTelnyxOutboundStatus, upsertTelnyxOutboundToInbox } from "@/lib/telnyxInboxSync";
 
 export async function POST(req: Request) {
   try {
@@ -42,36 +43,21 @@ export async function POST(req: Request) {
       status: "processing",
     });
 
-    // Map Telnyx status
-    // Telnyx statuses: queued, sending, sent, delivered, sending_failed, delivery_failed
-    let newStatus = "sent";
-    if (eventType === "message.delivered") {
-      newStatus = "delivered";
-    } else if (eventType === "message.failed" || eventType === "message.undelivered") {
-      newStatus = "failed";
-    } else if (eventType === "message.sent") {
-      newStatus = "sent";
-    }
+    const recipientStatus = payload?.to?.[0]?.status;
+    const newStatus = mapTelnyxOutboundStatus(eventType, recipientStatus);
+    const errorCode =
+      payload?.errors?.[0]?.detail || payload?.errors?.[0]?.title || payload?.errors?.[0]?.code || null;
 
-    // Fetch existing message status to avoid status regression
-    const { data: currentMsg } = await supabase
-      .from("messages")
-      .select("id, status")
-      .eq("provider_message_id", providerMsgId)
-      .maybeSingle();
-
-    if (currentMsg) {
-      // Don't regress from delivered to sent
-      if (currentMsg.status !== "delivered") {
-        await supabase
-          .from("messages")
-          .update({
-            status: newStatus,
-            error_code: payload?.errors?.[0]?.code || null,
-          })
-          .eq("id", currentMsg.id);
-      }
-    }
+    await upsertTelnyxOutboundToInbox({
+      providerMessageId: providerMsgId,
+      fromNumber: payload?.from?.phone_number || "",
+      toNumber: payload?.to?.[0]?.phone_number || "",
+      text: payload?.text || "",
+      status: newStatus,
+      sentAt: payload?.sent_at || payload?.completed_at || event?.occurred_at || null,
+      errorCode,
+      sentByLabel: "Telnyx Outbound",
+    });
 
     await supabase
       .from("webhook_events")

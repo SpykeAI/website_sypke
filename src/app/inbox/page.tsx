@@ -162,6 +162,7 @@ function SmsInboxContent() {
   const [loadingConv, setLoadingConv] = useState(true);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [sending, setSending] = useState(false);
+  const [syncingTelnyx, setSyncingTelnyx] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
   // Sender Number Line Selection
@@ -594,9 +595,32 @@ function SmsInboxContent() {
     return () => clearInterval(interval);
   }, [activeConvId]);
 
+  const handleSyncTelnyx = async (silent = false) => {
+    if (!silent) setSyncingTelnyx(true);
+    try {
+      const res = await fetch("/api/sms/sync-telnyx", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ limit: 30 }),
+      });
+      const data = await res.json();
+      if (data?.ok && data?.syncedCount > 0) {
+        await fetchConversations(true);
+        if (activeConvId) {
+          await fetchMessages(activeConvId, true);
+        }
+      }
+    } catch (err) {
+      if (!silent) console.error("Telnyx sync failed:", err);
+    } finally {
+      if (!silent) setSyncingTelnyx(false);
+    }
+  };
+
   // Initial load and whenever phoneParam changes
   useEffect(() => {
     fetchConversations(false, phoneParam || undefined);
+    handleSyncTelnyx(true);
   }, [phoneParam]);
 
   // Poll for messages and updates every 4 seconds without jumping scroll
@@ -1308,6 +1332,15 @@ function SmsInboxContent() {
             </div>
           </div>
           <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => handleSyncTelnyx(false)}
+              disabled={syncingTelnyx}
+              className="w-8 h-8 hover:bg-slate-100 text-slate-500 hover:text-emerald-600 rounded-full transition-colors flex items-center justify-center cursor-pointer disabled:opacity-50"
+              title="Sync Telnyx Outbound SMS to Inbox"
+            >
+              <RefreshCw size={15} className={syncingTelnyx ? "animate-spin text-emerald-600" : ""} />
+            </button>
             <Link
               href="/admin/calls"
               className="w-8 h-8 hover:bg-slate-100 text-slate-500 hover:text-emerald-600 rounded-full transition-colors flex items-center justify-center cursor-pointer"

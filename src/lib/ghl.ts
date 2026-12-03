@@ -66,6 +66,76 @@ export async function classifyReplyIntent(text: string): Promise<ReplyIntent> {
   return "neutral";
 }
 
+function getGhlConfig() {
+  const ghlApiKey = (
+    process.env.GHL_API_KEY ||
+    process.env.LEADCONNECTOR_API_KEY ||
+    "pit-us-716ab547-b921-4510-b19d-0eed7962ff74"
+  )
+    .trim()
+    .replace(/^["']|["']$/g, "");
+  const locationId = (process.env.GHL_LOCATION_ID || "6ZCDV1ayTRbyBRUt5BmW")
+    .trim()
+    .replace(/^["']|["']$/g, "");
+  const conversationProviderId = (process.env.GHL_CONVERSATION_PROVIDER_ID || "")
+    .trim()
+    .replace(/^["']|["']$/g, "");
+
+  return { ghlApiKey, locationId, conversationProviderId };
+}
+
+async function lookupGhlContactsByPhone(phone: string): Promise<any[]> {
+  const { ghlApiKey, locationId } = getGhlConfig();
+  if (!ghlApiKey) return [];
+
+  const lookupRes = await fetch(
+    `https://services.leadconnectorhq.com/contacts/lookup?locationId=${locationId}&phone=${encodeURIComponent(phone)}`,
+    {
+      headers: {
+        Authorization: `Bearer ${ghlApiKey}`,
+        Version: "v3",
+        Accept: "application/json",
+      },
+    }
+  );
+
+  if (!lookupRes.ok) return [];
+  const lookupData = await lookupRes.json();
+  return Array.isArray(lookupData?.contacts) ? lookupData.contacts : [];
+}
+
+async function upsertGhlContactByPhone(
+  phone: string,
+  tags?: string[]
+): Promise<{ success: boolean; contactId?: string; error?: string }> {
+  const { ghlApiKey, locationId } = getGhlConfig();
+  if (!ghlApiKey) {
+    return { success: false, error: "GHL_API_KEY not configured" };
+  }
+
+  const upsertRes = await fetch("https://services.leadconnectorhq.com/contacts/upsert", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${ghlApiKey}`,
+      Version: "2021-07-28",
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify({
+      locationId,
+      phone,
+      ...(tags && tags.length > 0 ? { tags } : {}),
+    }),
+  });
+
+  const data = await upsertRes.json();
+  if (!upsertRes.ok) {
+    return { success: false, error: data?.message || `GHL upsert failed (${upsertRes.status})` };
+  }
+
+  return { success: true, contactId: data?.contact?.id };
+}
+
 /**
  * Finds the contact in GoHighLevel by phone and attaches the tag (positive_reply or negative_reply)
  */
@@ -73,11 +143,7 @@ export async function tagGhlContact(params: {
   phone: string;
   tag: "positive_reply" | "negative_reply";
 }): Promise<{ success: boolean; contactId?: string; error?: string }> {
-  const ghlApiKey =
-    process.env.GHL_API_KEY ||
-    process.env.LEADCONNECTOR_API_KEY ||
-    "pit-us-716ab547-b921-4510-b19d-0eed7962ff74";
-  const locationId = process.env.GHL_LOCATION_ID || "6ZCDV1ayTRbyBRUt5BmW";
+  const { ghlApiKey } = getGhlConfig();
 
   if (!ghlApiKey) {
     console.warn("GHL_API_KEY is not configured in environment. Skipping GHL contact tag.");
@@ -85,25 +151,10 @@ export async function tagGhlContact(params: {
   }
 
   try {
-    // 1. First, look up all contacts matching this phone number (handles duplicate contacts in GHL)
-    const lookupRes = await fetch(
-      `https://services.leadconnectorhq.com/contacts/lookup?locationId=${locationId}&phone=${encodeURIComponent(params.phone)}`,
-      {
-        headers: {
-          Authorization: `Bearer ${ghlApiKey}`,
-          Version: "v3",
-          Accept: "application/json",
-        },
-      }
-    );
-
-    const lookupData = await lookupRes.json();
-    const contacts: any[] = lookupData?.contacts || [];
-
+    const contacts = await lookupGhlContactsByPhone(params.phone);
     const oppositeTag = params.tag === "positive_reply" ? "negative_reply" : "positive_reply";
 
     if (contacts.length > 0) {
-      // Update every duplicate contact record found using dedicated Tags endpoints
       for (const c of contacts) {
         const currentTags: string[] = Array.isArray(c.tags) ? c.tags : [];
 
@@ -134,33 +185,130 @@ export async function tagGhlContact(params: {
       return { success: true, contactId: contacts[0]?.id };
     }
 
-    // 2. Fallback: Upsert Contact if not found
-    const upsertRes = await fetch("https://services.leadconnectorhq.com/contacts/upsert", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${ghlApiKey}`,
-        Version: "2021-07-28",
-        "Content-Type": "application/json",
-        Accept: "application/json",
-      },
-      body: JSON.stringify({
-        locationId,
-        phone: params.phone,
-        tags: [params.tag],
-      }),
-    });
-
-    const data = await upsertRes.json();
-
-    if (!upsertRes.ok) {
-      console.error("GHL Upsert Tag Error:", data);
-      return { success: false, error: data.message || "Failed to tag GHL contact" };
+    const upserted = await upsertGhlContactByPhone(params.phone, [params.tag]);
+    if (!upserted.success) {
+      console.error("GHL Upsert Tag Error:", upserted.error);
+      return upserted;
     }
 
     console.log(`[GHL Auto-Tag] Upserted tag "${params.tag}" for contact ${params.phone}`);
-    return { success: true, contactId: data?.contact?.id };
+    return upserted;
   } catch (err: any) {
     console.error("GHL Auto-Tagging exception:", err);
+    return { success: false, error: err.message };
+  }
+}
+
+/**
+ * Posts a Telnyx Inbound SMS directly into the contact's GoHighLevel Conversation thread.
+ * Requires GHL_API_KEY with `conversations/message.write` scope (and GHL_CONVERSATION_PROVIDER_ID if using a custom provider).
+ */
+export async function sendInboundSmsToGhlConversation(params: {
+  phone: string;
+  toNumber?: string;
+  messageText: string;
+  receivedAt?: string;
+  attachments?: string[];
+}): Promise<{
+  success: boolean;
+  contactId?: string;
+  conversationId?: string;
+  messageId?: string;
+  statusCode?: number;
+  error?: string;
+}> {
+  const { ghlApiKey, locationId, conversationProviderId } = getGhlConfig();
+
+  if (!ghlApiKey) {
+    return { success: false, error: "GHL_API_KEY not configured" };
+  }
+
+  try {
+    // 1. Resolve or create GHL Contact ID
+    const existingContacts = await lookupGhlContactsByPhone(params.phone);
+    let contactId: string | undefined = existingContacts[0]?.id;
+
+    if (!contactId) {
+      const created = await upsertGhlContactByPhone(params.phone);
+      if (!created.success || !created.contactId) {
+        return { success: false, error: created.error || "Failed to resolve GHL contact" };
+      }
+      contactId = created.contactId;
+    }
+
+    // 2. Post Inbound SMS to GHL Conversations v3 API
+    const payload: Record<string, any> = {
+      type: "SMS",
+      contactId,
+      message: params.messageText,
+      direction: "inbound",
+      date: params.receivedAt || new Date().toISOString(),
+    };
+
+    if (conversationProviderId) {
+      payload.conversationProviderId = conversationProviderId;
+    }
+    if (params.attachments && params.attachments.length > 0) {
+      payload.attachments = params.attachments;
+    }
+
+    const ghlRes = await fetch("https://services.leadconnectorhq.com/conversations/messages/inbound", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${ghlApiKey}`,
+        Version: "v3",
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify(payload),
+    });
+
+    const ghlData = await ghlRes.json().catch(() => ({}));
+
+    // Optional workflow webhook forwarding if configured
+    const inboundWebhookUrl = (process.env.GHL_INBOUND_SMS_WEBHOOK_URL || "").trim();
+    if (inboundWebhookUrl) {
+      fetch(inboundWebhookUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          locationId,
+          contactId,
+          fromNumber: params.phone,
+          toNumber: params.toNumber || "",
+          message: params.messageText,
+          receivedAt: params.receivedAt || new Date().toISOString(),
+        }),
+      }).catch((e) => console.error("Optional GHL inbound webhook forward error:", e));
+    }
+
+    if (!ghlRes.ok) {
+      const errMsg =
+        ghlData?.message ||
+        ghlData?.error ||
+        `GHL Conversations API returned ${ghlRes.status}`;
+      console.error(`[GHL Inbound Conversation Error] (${ghlRes.status}):`, ghlData);
+      return {
+        success: false,
+        contactId,
+        statusCode: ghlRes.status,
+        error: errMsg,
+      };
+    }
+
+    console.log(
+      `[GHL Inbound Conversation] Synced SMS for ${params.phone} -> contactId=${contactId}, conversationId=${ghlData?.conversationId}`
+    );
+
+    return {
+      success: true,
+      contactId,
+      conversationId: ghlData?.conversationId,
+      messageId: ghlData?.messageId,
+      statusCode: ghlRes.status,
+    };
+  } catch (err: any) {
+    console.error("GHL Inbound Conversation exception:", err);
     return { success: false, error: err.message };
   }
 }
