@@ -296,6 +296,24 @@ export async function sendInboundSmsToGhlConversation(params: {
       };
     }
 
+    // Mark conversation unread so it appears in GHL's Unread inbox tab (POST /messages/inbound leaves unreadCount=0)
+    if (ghlData?.conversationId) {
+      try {
+        await fetch(`https://services.leadconnectorhq.com/conversations/${ghlData.conversationId}`, {
+          method: "PUT",
+          headers: {
+            Authorization: `Bearer ${ghlApiKey}`,
+            Version: "2021-04-15",
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          },
+          body: JSON.stringify({ unreadCount: 1 }),
+        });
+      } catch (e) {
+        console.error("GHL unreadCount update error:", e);
+      }
+    }
+
     console.log(
       `[GHL Inbound Conversation] Synced SMS for ${params.phone} -> contactId=${contactId}, conversationId=${ghlData?.conversationId}`
     );
