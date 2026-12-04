@@ -23,7 +23,9 @@ import {
   ShieldCheck,
   Send,
   Radio,
-  ChevronDown
+  ChevronDown,
+  Plus,
+  X
 } from "lucide-react";
 import { getAvailableLines, PhoneLine } from "@/lib/phoneLines";
 
@@ -47,7 +49,79 @@ export default function AdminCallsPage() {
   const [selectedCallerNumber, setSelectedCallerNumber] = useState<string>("+13464770028");
   const [isCustomCaller, setIsCustomCaller] = useState(false);
   const [customCallerInput, setCustomCallerInput] = useState("");
+  const [showAddCallerForm, setShowAddCallerForm] = useState(false);
+  const [newCallerNumber, setNewCallerNumber] = useState("");
+  const [newCallerLabel, setNewCallerLabel] = useState("");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const CUSTOM_LINES_STORAGE_KEY = "spyke_custom_caller_lines";
+
+  const loadCustomCallerLines = (): PhoneLine[] => {
+    try {
+      if (typeof window !== "undefined") {
+        const raw = localStorage.getItem(CUSTOM_LINES_STORAGE_KEY);
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed : [];
+      }
+    } catch (e) {
+      console.error("Failed to load custom caller lines", e);
+    }
+    return [];
+  };
+
+  const mergeCallerLines = (primaryNum?: string): PhoneLine[] => {
+    const base = getAvailableLines(primaryNum);
+    const saved = loadCustomCallerLines();
+    const seen = new Set(base.map((l) => l.number));
+    for (const item of saved) {
+      if (item?.number && !seen.has(item.number)) {
+        seen.add(item.number);
+        base.push(item);
+      }
+    }
+    return base;
+  };
+
+  const handleAddCallerLine = () => {
+    let cleaned = newCallerNumber.trim().replace(/[\s\-\(\)]/g, "");
+    if (!cleaned) return;
+    if (!cleaned.startsWith("+")) {
+      cleaned = "+" + cleaned;
+    }
+    if (!/^\+\d{7,15}$/.test(cleaned)) {
+      setErrorMessage("Please enter a valid number with country code, e.g. +16027312008");
+      return;
+    }
+
+    const label = newCallerLabel.trim() || "Custom Line";
+    const newLine: PhoneLine = {
+      id: `custom-${Date.now()}`,
+      number: cleaned,
+      label,
+      formatted: cleaned,
+      flag: cleaned.startsWith("+91") ? "🇮🇳" : "🇺🇸",
+      badge: "Added Line",
+      type: "Direct Line",
+    };
+
+    const saved = loadCustomCallerLines().filter((l) => l.number !== cleaned);
+    saved.push(newLine);
+    try {
+      if (typeof window !== "undefined") {
+        localStorage.setItem(CUSTOM_LINES_STORAGE_KEY, JSON.stringify(saved));
+      }
+    } catch (e) {
+      console.error("Failed to save custom caller line", e);
+    }
+
+    setAvailableLines(mergeCallerLines(callerNumber));
+    setSelectedCallerNumber(cleaned);
+    setIsCustomCaller(false);
+    setNewCallerNumber("");
+    setNewCallerLabel("");
+    setShowAddCallerForm(false);
+    setErrorMessage(null);
+  };
 
   // Active Call State
   const [activeCall, setActiveCall] = useState<any>(null);
@@ -153,10 +227,12 @@ export default function AdminCallsPage() {
           throw new Error(tokenData.message || "Failed to generate voice token");
         }
 
+        setAvailableLines(mergeCallerLines("+13464770028"));
+
         if (tokenData.callerNumber) {
           const num = tokenData.callerNumber;
           setCallerNumber(num);
-          setAvailableLines(getAvailableLines(num));
+          setAvailableLines(mergeCallerLines(num));
           setSelectedCallerNumber((prev) => (prev === "+13464770028" ? num : prev));
         }
 
@@ -684,28 +760,76 @@ export default function AdminCallsPage() {
                       {availableLines.find((l) => l.number === selectedCallerNumber)?.badge || "Active Line"}
                     </span>
                   </div>
-                  <div className="relative">
-                    <select
-                      value={isCustomCaller ? "custom" : selectedCallerNumber}
-                      onChange={(e) => {
-                        if (e.target.value === "custom") {
-                          setIsCustomCaller(true);
-                        } else {
-                          setIsCustomCaller(false);
-                          setSelectedCallerNumber(e.target.value);
-                        }
-                      }}
-                      className="w-full appearance-none bg-white border border-slate-200 hover:border-emerald-400 focus:border-emerald-500 rounded-xl px-3 py-2 text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 pr-8 transition cursor-pointer shadow-2xs"
+                  <div className="flex items-center gap-1.5">
+                    <div className="relative flex-1">
+                      <select
+                        value={isCustomCaller ? "custom" : selectedCallerNumber}
+                        onChange={(e) => {
+                          if (e.target.value === "custom") {
+                            setIsCustomCaller(true);
+                          } else {
+                            setIsCustomCaller(false);
+                            setSelectedCallerNumber(e.target.value);
+                          }
+                        }}
+                        className="w-full appearance-none bg-white border border-slate-200 hover:border-emerald-400 focus:border-emerald-500 rounded-xl px-3 py-2 text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 pr-8 transition cursor-pointer shadow-2xs"
+                      >
+                        {availableLines.map((line) => (
+                          <option key={line.number} value={line.number}>
+                            {line.flag} {line.label} — {line.formatted}
+                          </option>
+                        ))}
+                        <option value="custom">✏️ Enter Custom Caller ID...</option>
+                      </select>
+                      <ChevronDown className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowAddCallerForm((prev) => !prev)}
+                      title={showAddCallerForm ? "Close" : "Add new caller number"}
+                      className={`h-[34px] w-[34px] shrink-0 rounded-xl border flex items-center justify-center transition cursor-pointer ${
+                        showAddCallerForm
+                          ? "bg-slate-200 border-slate-300 text-slate-700"
+                          : "bg-emerald-600 hover:bg-emerald-700 border-emerald-600 text-white shadow-2xs"
+                      }`}
                     >
-                      {availableLines.map((line) => (
-                        <option key={line.number} value={line.number}>
-                          {line.flag} {line.label} — {line.formatted}
-                        </option>
-                      ))}
-                      <option value="custom">✏️ Enter Custom Caller ID...</option>
-                    </select>
-                    <ChevronDown className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      {showAddCallerForm ? <X className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
+                    </button>
                   </div>
+
+                  {showAddCallerForm && (
+                    <div className="mt-2 p-2.5 bg-white border border-emerald-200 rounded-xl space-y-2 shadow-2xs">
+                      <input
+                        type="text"
+                        placeholder="Number (e.g. +16027312008)"
+                        value={newCallerNumber}
+                        onChange={(e) => setNewCallerNumber(e.target.value)}
+                        className="w-full bg-slate-50 border border-slate-200 focus:border-emerald-500 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-900 focus:outline-none"
+                      />
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          placeholder="Label (e.g. Plumber Line)"
+                          value={newCallerLabel}
+                          onChange={(e) => setNewCallerLabel(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              handleAddCallerLine();
+                            }
+                          }}
+                          className="flex-1 bg-slate-50 border border-slate-200 focus:border-emerald-500 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleAddCallerLine}
+                          className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg transition cursor-pointer"
+                        >
+                          Add
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   {isCustomCaller && (
                     <div className="mt-2">

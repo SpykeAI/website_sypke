@@ -25,11 +25,20 @@ export const DEFAULT_PHONE_LINES: PhoneLine[] = [
     type: "Voice & SMS",
     isDefault: true,
   },
+  {
+    id: "plumber-us",
+    number: "+16027312008",
+    label: "VAPI Plumber Line",
+    formatted: "+1 (602) 731-2008",
+    flag: "🇺🇸",
+    badge: "Plumber Outbound & Inbound",
+    type: "Voice & SMS",
+  },
 ];
 
 export function getAvailableLines(primaryNumber?: string): PhoneLine[] {
   const primary = (primaryNumber || "+13464770028").replace(/^["']|["']$/g, "").trim();
-  const lines = [...DEFAULT_PHONE_LINES];
+  const lines = DEFAULT_PHONE_LINES.map((l) => ({ ...l }));
 
   const existingIdx = lines.findIndex((l) => l.number === primary);
   if (existingIdx !== -1) {
@@ -49,3 +58,4 @@ export function getAvailableLines(primaryNumber?: string): PhoneLine[] {
 
   return lines;
 }
+
