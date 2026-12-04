@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { supabase } from "@/lib/supabase";
 import { normalizeToE164, sendTelnyxSms } from "@/lib/telnyx";
+import { sendOutboundSmsToGhlConversation } from "@/lib/ghl";
 
 export async function POST(req: Request) {
   try {
@@ -177,6 +178,8 @@ export async function POST(req: Request) {
       );
     }
 
+    const sentTimestamp = new Date().toISOString();
+
     // 6. Update message status to accepted / queued
     if (internalMessageId) {
       await supabase
@@ -184,7 +187,7 @@ export async function POST(req: Request) {
         .update({
           provider_message_id: telnyxRes.messageId,
           status: "accepted",
-          sent_at: new Date().toISOString(),
+          sent_at: sentTimestamp,
         })
         .eq("id", internalMessageId);
 
@@ -192,10 +195,18 @@ export async function POST(req: Request) {
       if (activeConversationId) {
         await supabase
           .from("conversations")
-          .update({ last_message_at: new Date().toISOString() })
+          .update({ last_message_at: sentTimestamp })
           .eq("id", activeConversationId);
       }
     }
+
+    // 7. Mirror outbound SMS to GoHighLevel Conversations (non-blocking error handling)
+    await sendOutboundSmsToGhlConversation({
+      phone: normalizedTo,
+      fromNumber: telnyxFrom,
+      messageText: cleanText,
+      sentAt: sentTimestamp,
+    }).catch((err) => console.error("GHL Outbound Sync failed:", err));
 
     return NextResponse.json({
       ok: true,

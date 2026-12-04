@@ -200,14 +200,16 @@ export async function tagGhlContact(params: {
 }
 
 /**
- * Posts a Telnyx Inbound SMS directly into the contact's GoHighLevel Conversation thread.
- * Requires GHL_API_KEY with `conversations/message.write` scope (and GHL_CONVERSATION_PROVIDER_ID if using a custom provider).
+ * Shared helper to log a Telnyx SMS (inbound or outbound) into the contact's GoHighLevel Conversation thread.
+ * Uses POST /conversations/messages/inbound (Version: v3) which sets direction without re-dispatching via GHL LC Phone.
  */
-export async function sendInboundSmsToGhlConversation(params: {
+async function syncSmsToGhlConversation(params: {
   phone: string;
+  fromNumber?: string;
   toNumber?: string;
   messageText: string;
-  receivedAt?: string;
+  direction: "inbound" | "outbound";
+  date?: string;
   attachments?: string[];
 }): Promise<{
   success: boolean;
@@ -236,13 +238,15 @@ export async function sendInboundSmsToGhlConversation(params: {
       contactId = created.contactId;
     }
 
-    // 2. Post Inbound SMS to GHL Conversations v3 API
+    const eventTimestamp = params.date || new Date().toISOString();
+
+    // 2. Post SMS to GHL Conversations v3 API
     const payload: Record<string, any> = {
       type: "SMS",
       contactId,
       message: params.messageText,
-      direction: "inbound",
-      date: params.receivedAt || new Date().toISOString(),
+      direction: params.direction,
+      date: eventTimestamp,
     };
 
     if (conversationProviderId) {
@@ -265,21 +269,23 @@ export async function sendInboundSmsToGhlConversation(params: {
 
     const ghlData = await ghlRes.json().catch(() => ({}));
 
-    // Optional workflow webhook forwarding if configured
-    const inboundWebhookUrl = (process.env.GHL_INBOUND_SMS_WEBHOOK_URL || "").trim();
-    if (inboundWebhookUrl) {
-      fetch(inboundWebhookUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          locationId,
-          contactId,
-          fromNumber: params.phone,
-          toNumber: params.toNumber || "",
-          message: params.messageText,
-          receivedAt: params.receivedAt || new Date().toISOString(),
-        }),
-      }).catch((e) => console.error("Optional GHL inbound webhook forward error:", e));
+    // Optional workflow webhook forwarding for inbound SMS if configured
+    if (params.direction === "inbound") {
+      const inboundWebhookUrl = (process.env.GHL_INBOUND_SMS_WEBHOOK_URL || "").trim();
+      if (inboundWebhookUrl) {
+        fetch(inboundWebhookUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            locationId,
+            contactId,
+            fromNumber: params.phone,
+            toNumber: params.toNumber || "",
+            message: params.messageText,
+            receivedAt: eventTimestamp,
+          }),
+        }).catch((e) => console.error("Optional GHL inbound webhook forward error:", e));
+      }
     }
 
     if (!ghlRes.ok) {
@@ -287,7 +293,7 @@ export async function sendInboundSmsToGhlConversation(params: {
         ghlData?.message ||
         ghlData?.error ||
         `GHL Conversations API returned ${ghlRes.status}`;
-      console.error(`[GHL Inbound Conversation Error] (${ghlRes.status}):`, ghlData);
+      console.error(`[GHL ${params.direction} Conversation Error] (${ghlRes.status}):`, ghlData);
       return {
         success: false,
         contactId,
@@ -296,8 +302,8 @@ export async function sendInboundSmsToGhlConversation(params: {
       };
     }
 
-    // Mark conversation unread so it appears in GHL's Unread inbox tab (POST /messages/inbound leaves unreadCount=0)
-    if (ghlData?.conversationId) {
+    // For inbound replies, mark conversation unread so it appears in GHL's Unread inbox tab
+    if (params.direction === "inbound" && ghlData?.conversationId) {
       try {
         await fetch(`https://services.leadconnectorhq.com/conversations/${ghlData.conversationId}`, {
           method: "PUT",
@@ -315,7 +321,7 @@ export async function sendInboundSmsToGhlConversation(params: {
     }
 
     console.log(
-      `[GHL Inbound Conversation] Synced SMS for ${params.phone} -> contactId=${contactId}, conversationId=${ghlData?.conversationId}`
+      `[GHL ${params.direction} Conversation] Synced SMS for ${params.phone} -> contactId=${contactId}, conversationId=${ghlData?.conversationId}`
     );
 
     return {
@@ -326,9 +332,47 @@ export async function sendInboundSmsToGhlConversation(params: {
       statusCode: ghlRes.status,
     };
   } catch (err: any) {
-    console.error("GHL Inbound Conversation exception:", err);
+    console.error(`GHL ${params.direction} Conversation exception:`, err);
     return { success: false, error: err.message };
   }
+}
+
+/**
+ * Posts a Telnyx Inbound SMS directly into the contact's GoHighLevel Conversation thread.
+ */
+export async function sendInboundSmsToGhlConversation(params: {
+  phone: string;
+  toNumber?: string;
+  messageText: string;
+  receivedAt?: string;
+  attachments?: string[];
+}) {
+  return syncSmsToGhlConversation({
+    phone: params.phone,
+    toNumber: params.toNumber,
+    messageText: params.messageText,
+    direction: "inbound",
+    date: params.receivedAt,
+    attachments: params.attachments,
+  });
+}
+
+/**
+ * Logs an Outbound SMS sent from SpykeAI Admin Portal into the contact's GoHighLevel Conversation thread.
+ */
+export async function sendOutboundSmsToGhlConversation(params: {
+  phone: string;
+  fromNumber?: string;
+  messageText: string;
+  sentAt?: string;
+}) {
+  return syncSmsToGhlConversation({
+    phone: params.phone,
+    fromNumber: params.fromNumber,
+    messageText: params.messageText,
+    direction: "outbound",
+    date: params.sentAt,
+  });
 }
 
 /**

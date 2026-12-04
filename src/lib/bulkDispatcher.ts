@@ -2,6 +2,7 @@ import { supabase } from "@/lib/supabase";
 import { normalizeToE164, sendTelnyxSms } from "@/lib/telnyx";
 import { getBulkBatches, saveBulkBatches, isScheduledTimeDue } from "@/lib/bulkStorage";
 import { SmsBatch } from "@/components/admin/BulkSmsManager";
+import { sendOutboundSmsToGhlConversation } from "@/lib/ghl";
 
 export interface DispatchResult {
   ok: boolean;
@@ -171,12 +172,14 @@ export async function processBackgroundBulkDispatch(options?: {
               batch.sentCount = (batch.sentCount || 0) + 1;
               batch.deliveredCount = (batch.deliveredCount || 0) + 1;
 
+              const sentTimestamp = new Date().toISOString();
+
               if (msgId) {
                 await supabase
                   .from("messages")
                   .update({
                     status: "accepted",
-                    sent_at: new Date().toISOString(),
+                    sent_at: sentTimestamp,
                     provider_message_id: res.messageId,
                   })
                   .eq("id", msgId);
@@ -184,9 +187,16 @@ export async function processBackgroundBulkDispatch(options?: {
               if (convId) {
                 await supabase
                   .from("conversations")
-                  .update({ last_message_at: new Date().toISOString() })
+                  .update({ last_message_at: sentTimestamp })
                   .eq("id", convId);
               }
+
+              await sendOutboundSmsToGhlConversation({
+                phone: normalizedTo,
+                fromNumber: senderFrom,
+                messageText: text.trim(),
+                sentAt: sentTimestamp,
+              }).catch((err) => console.error("Bulk GHL Outbound Sync failed:", err));
             } else {
               recipient.status = "failed";
               recipient.error = res.error || "Carrier send error";
