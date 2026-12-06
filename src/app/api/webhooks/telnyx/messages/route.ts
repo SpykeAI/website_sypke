@@ -194,7 +194,7 @@ export async function POST(req: Request) {
           status: newStatus,
           sentAt: payload?.sent_at || payload?.completed_at || event?.occurred_at || null,
           errorCode,
-          sentByLabel: "Telnyx Outbound",
+          sentByLabel: "Telnyx GHL Outbound",
         });
       }
 

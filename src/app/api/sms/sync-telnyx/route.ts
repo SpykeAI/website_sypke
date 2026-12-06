@@ -15,11 +15,11 @@ export async function POST(req: Request) {
       return NextResponse.json({ ok: false, error: "Unauthorized" }, { status: 401 });
     }
 
-    let limit = 30;
+    let limit = 250;
     try {
       const body = await req.json();
       if (body?.limit && typeof body.limit === "number") {
-        limit = Math.min(Math.max(body.limit, 1), 100);
+        limit = Math.min(Math.max(body.limit, 1), 500);
       }
     } catch {
       // Optional JSON body

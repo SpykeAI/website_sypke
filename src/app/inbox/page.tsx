@@ -601,7 +601,7 @@ function SmsInboxContent() {
       const res = await fetch("/api/sms/sync-telnyx", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ limit: 30 }),
+        body: JSON.stringify({ limit: 250 }),
       });
       const data = await res.json();
       if (data?.ok && data?.syncedCount > 0) {

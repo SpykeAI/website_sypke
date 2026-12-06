@@ -236,7 +236,8 @@ export async function upsertTelnyxOutboundToInbox(params: UpsertOutboundParams):
   if (existingConv) {
     conversationId = existingConv.id;
     const shouldAdvanceTimestamp =
-      !existingConv.last_message_at || effectiveSentAt > existingConv.last_message_at;
+      !existingConv.last_message_at ||
+      new Date(effectiveSentAt).getTime() > new Date(existingConv.last_message_at).getTime();
 
     if (shouldAdvanceTimestamp) {
       await supabase
@@ -266,7 +267,7 @@ export async function upsertTelnyxOutboundToInbox(params: UpsertOutboundParams):
   }
 
   // 6. Insert Outbound Message
-  const label = params.sentByLabel || "Telnyx Outbound";
+  const label = params.sentByLabel || "Telnyx GHL Outbound";
   const storedBody = `${cleanText || "[Outbound SMS]"}\n<!--sent_by:${label}-->`;
 
   const { data: insertedMsg, error: msgErr } = await supabase
@@ -299,9 +300,9 @@ export async function upsertTelnyxOutboundToInbox(params: UpsertOutboundParams):
 }
 
 /**
- * Pulls recent outbound SMS records from Telnyx MDR API and inserts any missing ones into Inbox.
+ * Pulls outbound SMS records across Telnyx MDR pages and inserts any missing ones into Inbox.
  */
-export async function syncRecentTelnyxOutboundMessages(limit = 30): Promise<{
+export async function syncRecentTelnyxOutboundMessages(maxRecords = 250): Promise<{
   ok: boolean;
   checkedCount: number;
   syncedCount: number;
@@ -314,61 +315,91 @@ export async function syncRecentTelnyxOutboundMessages(limit = 30): Promise<{
   }
 
   try {
-    const res = await fetch(
-      `https://api.telnyx.com/v2/detail_records?filter[record_type]=message_detail_record&page[size]=${limit}`,
-      {
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          Accept: "application/json",
-        },
-        cache: "no-store",
-      }
-    );
+    const pageSize = 50;
+    const maxPages = Math.max(1, Math.min(10, Math.ceil(maxRecords / pageSize)));
+    const allRecords: any[] = [];
 
-    if (!res.ok) {
-      return {
-        ok: false,
-        checkedCount: 0,
-        syncedCount: 0,
-        skippedCount: 0,
-        error: `Telnyx MDR API returned ${res.status}`,
-      };
+    for (let page = 1; page <= maxPages; page++) {
+      const res = await fetch(
+        `https://api.telnyx.com/v2/detail_records?filter[record_type]=message_detail_record&page[size]=${pageSize}&page[number]=${page}`,
+        {
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            Accept: "application/json",
+          },
+          cache: "no-store",
+        }
+      );
+
+      if (!res.ok) {
+        if (page === 1) {
+          return {
+            ok: false,
+            checkedCount: 0,
+            syncedCount: 0,
+            skippedCount: 0,
+            error: `Telnyx MDR API returned ${res.status}`,
+          };
+        }
+        break;
+      }
+
+      const json = await res.json();
+      const pageData: any[] = Array.isArray(json?.data) ? json.data : [];
+      allRecords.push(...pageData);
+
+      const totalPages = json?.meta?.total_pages || 1;
+      if (page >= totalPages || pageData.length === 0) {
+        break;
+      }
     }
 
-    const json = await res.json();
-    const records: any[] = Array.isArray(json?.data) ? json.data : [];
-    const outboundRecords = records.filter((r) => r.direction === "outbound" && r.id);
+    const outboundRecords = allRecords.filter((r) => r.direction === "outbound" && r.id);
 
     if (outboundRecords.length === 0) {
       return { ok: true, checkedCount: 0, syncedCount: 0, skippedCount: 0 };
     }
 
     const ids = outboundRecords.map((r) => String(r.id));
-    const { data: existingRows } = await supabase
-      .from("messages")
-      .select("provider_message_id")
-      .in("provider_message_id", ids);
+    const existingSet = new Set<string>();
+    for (let i = 0; i < ids.length; i += 100) {
+      const idChunk = ids.slice(i, i + 100);
+      const { data: existingRows } = await supabase
+        .from("messages")
+        .select("provider_message_id")
+        .in("provider_message_id", idChunk);
+      for (const row of existingRows || []) {
+        if (row.provider_message_id) existingSet.add(row.provider_message_id);
+      }
+    }
 
-    const existingSet = new Set((existingRows || []).map((r) => r.provider_message_id));
     const missing = outboundRecords.filter((r) => !existingSet.has(String(r.id)));
 
     let syncedCount = 0;
     let skippedCount = 0;
 
-    for (const rec of missing) {
-      const result = await upsertTelnyxOutboundToInbox({
-        providerMessageId: String(rec.id),
-        fromNumber: rec.cli || "",
-        toNumber: rec.cld || "",
-        status: mapTelnyxOutboundStatus(null, rec.status),
-        sentAt: rec.sent_at || rec.completed_at || rec.created_at || null,
-        sentByLabel: "Telnyx Outbound",
-      });
+    // Process missing records in parallel batches of 10 for speed within serverless limits
+    for (let i = 0; i < missing.length; i += 10) {
+      const batch = missing.slice(i, i + 10);
+      const results = await Promise.all(
+        batch.map((rec) =>
+          upsertTelnyxOutboundToInbox({
+            providerMessageId: String(rec.id),
+            fromNumber: rec.cli || "",
+            toNumber: rec.cld || "",
+            status: mapTelnyxOutboundStatus(null, rec.status),
+            sentAt: rec.sent_at || rec.completed_at || rec.created_at || null,
+            sentByLabel: "Telnyx GHL Outbound",
+          })
+        )
+      );
 
-      if (result.ok && result.action === "inserted") {
-        syncedCount++;
-      } else {
-        skippedCount++;
+      for (const result of results) {
+        if (result.ok && result.action === "inserted") {
+          syncedCount++;
+        } else {
+          skippedCount++;
+        }
       }
     }
 
